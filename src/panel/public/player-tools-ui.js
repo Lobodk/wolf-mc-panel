@@ -5,7 +5,7 @@
  const labels={give:'Dar objetos','xp-add':'Añadir niveles','xp-set':'Fijar niveles',heal:'Curar',feed:'Comida',kill:'Matar',gamemode:'Modo de juego','teleport-player':'TP a jugador','teleport-position':'TP a coordenadas','teleport-death':'TP a muerte',jumpscare:'Jumpscare',herobrine:'Herobrine',sound:'Sonido','restore-graves':'Lápidas'};
  function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
  function createItemPicker({input,list,status,selection,hidden,picker,request,onChange}){
-  let matches=[],chosen=null,highlight=-1,requestVersion=0,controller=null,debounce=null,focused=false;
+  let matches=[],chosen=null,highlight=-1,requestVersion=0,controller=null,debounce=null,focused=false,available=false;
   const validItem=item=>item&&typeof item.name==='string'&&item.name.length>0&&typeof item.id==='string'&&/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(item.id)&&item.id.length<=160;
   function selectedItem(){return chosen&&input.value===chosen.name?chosen:null;}
   function close(){list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');highlight=-1;}
@@ -25,7 +25,7 @@
    list.replaceChildren();
    for(let index=0;index<matches.length;index++){
     const item=matches[index];const row=node('div',undefined,'tools-item-option');row.id='tools-item-option-'+index;row.setAttribute('role','option');row.setAttribute('aria-selected','false');
-    const title=node('strong',item.name);const detail=node('span',item.modName||item.id.split(':')[0],'tools-item-mod');const id=node('small',item.id,'tools-item-id');
+    const title=node('strong',item.name);title.setAttribute('data-no-i18n','');const detail=node('span',item.modName||item.id.split(':')[0],'tools-item-mod');detail.setAttribute('data-no-i18n','');const id=node('small',item.id,'tools-item-id');
     row.append(title,detail,id);row.addEventListener('mousedown',e=>e.preventDefault());row.addEventListener('click',()=>choose(index));list.append(row);
    }
    list.hidden=!focused||matches.length===0;input.setAttribute('aria-expanded',String(!list.hidden));
@@ -48,7 +48,7 @@
     const language=window.WolfI18n?.getLanguage?.()||document.documentElement.lang||'es';
     const data=await request('/api/items?q='+encodeURIComponent(query)+'&limit=40&language='+encodeURIComponent(language),{signal:controller.signal});
     if(version!==requestVersion)return;
-    matches=(data.items||[]).filter(validItem);describe(data,showResults);
+    available=data.available!==false;matches=(data.items||[]).filter(validItem);describe(data,showResults);
     if(showResults)render();else close();
    }catch(error){if(version!==requestVersion||error.name==='AbortError')return;matches=[];close();status.textContent=error.message||'No se pudo consultar el catálogo.';status.classList.add('tools-item-warning');}
   }
@@ -70,7 +70,7 @@
   });
   document.addEventListener('pointerdown',e=>{if(!picker.contains(e.target))close();});
   window.addEventListener('panel-language',()=>{invalidate();matches=[];close();search(focused);});
-  return {selectedItem,refresh(){return search(focused);},close};
+  return {selectedItem,refresh(){return search(focused);},retry(){if(!available&&!focused)return search(false);},close};
  }
  const itemPicker=createItemPicker({input:el('toolsItem'),list:el('toolsItemResults'),status:el('toolsItemCatalogStatus'),selection:el('toolsItemSelection'),hidden:el('toolsItemId'),picker:el('toolsItemPicker'),request:api,onChange:item=>{el('toolsGiveButton').disabled=busy||!item;}});
  function selected(){return el('toolsPlayer').value;}
@@ -102,7 +102,7 @@
   if(!history.children.length)history.append(node('li','Todavía no hay acciones registradas.','empty-row'));
  }
  async function load(){if(!active||loading||document.hidden)return;loading=true;try{render(await api('/api/player-tools'));}catch(e){result(e.message,true);}finally{loading=false;}}
- function setBusy(value){busy=value;el('view-player-tools').setAttribute('aria-busy',String(value));for(const button of el('view-player-tools').querySelectorAll('button'))button.disabled=value;el('toolsPlayer').disabled=value;el('toolsItem').disabled=value;el('toolsGiveButton').disabled=value||!itemPicker.selectedItem();if(!value)updateRestore();}
+ function setBusy(value){busy=value;el('view-player-tools').setAttribute('aria-busy',String(value));for(const button of el('view-player-tools').querySelectorAll('button'))button.disabled=value;el('toolsPlayer').disabled=value;el('toolsItem').disabled=value;el('toolsGiveButton').disabled=value||!itemPicker.selectedItem();updateXpControls();if(!value)updateRestore();}
  async function perform(route,body){
   if(busy)return;
   setBusy(true);result('Procesando…');
@@ -142,8 +142,15 @@
   perform('/api/player-tools/restore',{name:selected(),ids,quiet:el('toolsQuiet').checked});
  });
  el('toolsGiveForm').addEventListener('submit',e=>{e.preventDefault();const item=itemPicker.selectedItem();if(!item){result('Busca y selecciona un objeto de la lista antes de entregarlo.',true);el('toolsItem').focus();return;}action('give',{item:item.id,variant:item.variant||'',amount:Number(el('toolsItemAmount').value)});});
- el('toolsXpForm').addEventListener('submit',e=>{e.preventDefault();action('xp-add',{amount:Number(el('toolsXp').value)});});
- el('toolsXpSet').addEventListener('click',()=>{const amount=Number(el('toolsXp').value);if(window.confirm('¿Fijar el total de '+selected()+' en '+amount+' niveles?'))action('xp-set',{amount});});
+ function updateXpControls(){
+  const input=el('toolsXp'),amount=input.valueAsNumber;
+  el('toolsXpAdjust').textContent=amount<0?'Restar niveles':'Añadir niveles';
+  el('toolsXpAdjust').disabled=busy||!input.validity.valid||amount===0;
+  el('toolsXpSet').disabled=busy||!input.validity.valid||amount<0;
+ }
+ el('toolsXp').addEventListener('input',updateXpControls);
+ el('toolsXpForm').addEventListener('submit',e=>{e.preventDefault();const amount=el('toolsXp').valueAsNumber;if(amount)action('xp-add',{amount});});
+ el('toolsXpSet').addEventListener('click',()=>{const amount=el('toolsXp').valueAsNumber;if(selected()&&amount>=0&&el('toolsXp').reportValidity()&&window.confirm('¿Fijar el total de '+selected()+' en '+amount+' niveles?'))action('xp-set',{amount});});
  el('toolsModeForm').addEventListener('submit',e=>{e.preventDefault();action('gamemode',{mode:el('toolsMode').value});});
  el('toolsTpPlayerForm').addEventListener('submit',e=>{e.preventDefault();action('teleport-player',{destination:el('toolsDestination').value});});
  el('toolsTpPositionForm').addEventListener('submit',e=>{e.preventDefault();if(window.confirm('¿Mover a '+selected()+' a esas coordenadas? Comprueba que sean seguras.'))action('teleport-position',{dimension:el('toolsDimension').value,x:el('toolsX').value,y:el('toolsY').value,z:el('toolsZ').value});});
@@ -151,5 +158,5 @@
  el('toolsKill').addEventListener('click',()=>{if(selected()&&window.confirm('¿Matar a '+selected()+' dentro del juego? Perderá su inventario según las reglas normales.'))action('kill',{confirmTarget:selected()});});
  el('view-player-tools').querySelectorAll('[data-tool-action]').forEach(b=>b.addEventListener('click',()=>action(b.dataset.toolAction)));
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&active){load();itemPicker.refresh();}});
- window.LobodkPlayerTools={setActive(value){const entering=Boolean(value)&&!active;active=Boolean(value);clearInterval(timer);timer=null;if(active){load();if(entering)itemPicker.refresh();timer=setInterval(load,5000);}else itemPicker.close();},refresh:load};
+ window.LobodkPlayerTools={setActive(value){const entering=Boolean(value)&&!active;active=Boolean(value);clearInterval(timer);timer=null;if(active){load();if(entering)itemPicker.refresh();timer=setInterval(()=>{load();if(!document.hidden)itemPicker.retry();},5000);}else itemPicker.close();},refresh:load};
 })();

@@ -34,10 +34,10 @@
     text('networkHistoryLabel',seconds<60?`Registro de ${seconds} s · hasta 10 minutos`:`Registro de ${decimals(seconds/60,1)} min · hasta 10 minutos`);
     text('networkChartEmpty',valid.length<2?'Tomando muestras para la gráfica…':'');
   }
-  function renderPlayers(game,online){
+  function renderPlayers(game,online,telemetryMessage){
     el('networkPlayers').replaceChildren();
     const players=game?.players??[];
-    const message=!online?'Minecraft está apagado.':!game?'Sin muestras recientes de Minecraft. Puede estar pausado si no hay jugadores.':!players.length?'No hay jugadores conectados.':null;
+    const message=!online?'Minecraft está apagado.':!game?telemetryMessage:!players.length?'No hay jugadores conectados.':null;
     if(message){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=5;td.className='network-empty';td.textContent=message;tr.append(td);el('networkPlayers').append(tr);return;}
     for(const p of [...players].sort((a,b)=>b.pingMs-a.pingMs)){
       const tr=document.createElement('tr');
@@ -51,14 +51,14 @@
     const host=data.host;
     if(data.hostLabel)text('networkHostDescription','Tráfico total del '+data.hostLabel.toLowerCase()+', incluido Minecraft y otras aplicaciones.');
     drawChart(data.history||[]);
-    if(!host||data.stale||!host.available){
+    if(!host||!host.available){
       state(data.error?'Lectura no disponible':data.stale&&host?'Datos antiguos':'Midiendo…',data.error||host?'warning':'neutral');
       clearLive(host?.reason||data.error||'Esperando la primera muestra de red.');
       text('networkUpdated',host?'Última muestra: '+new Date(host.sampledAt).toLocaleTimeString('es-ES'):'Primera lectura en unos segundos');
       return;
     }
-    state('Telemetría en vivo','good');
-    text('networkUpdated','Actualizado '+new Date(host.sampledAt).toLocaleTimeString('es-ES')+' · cada 5 s');
+    state(data.stale?'Última muestra guardada':'Telemetría en vivo',data.stale?'warning':'good');
+    text('networkUpdated',(data.stale?'Última muestra: ':'Actualizado ')+new Date(host.sampledAt).toLocaleTimeString('es-ES')+(data.stale?'':' · cada 5 s'));
     text('netDownload',mbps(host.rates?.downloadBytesPerSecond));
     text('netUpload',mbps(host.rates?.uploadBytesPerSecond));
     text('netDownloadDetail',bytes(host.sessionReceivedBytes)+' desde inicio del registro');
@@ -69,8 +69,11 @@
     text('netInternetJitter',ms(data.probes.internet.variationMs));
     text('netProbeLoss',data.probes.internet.samples?`${data.probes.internet.unanswered}/${data.probes.internet.samples} (${decimals(data.probes.internet.unansweredPercent,0)} %)`:'Midiendo…');
     const players=host.game?.players??[];
+    const telemetryMessage=data.playerTelemetry==='disabled'?'La latencia de jugadores está desactivada.':
+      data.playerTelemetry==='waiting'?'Esperando al módulo de latencia de Minecraft.':
+      'No hay un módulo de latencia activo para este servidor.';
     text('netPlayerAverage',players.length?ms(players.reduce((sum,p)=>sum+p.pingMs,0)/players.length):'—');
-    text('netPlayerDetail',!host.game?'Sin muestras recientes del juego':players.length?`${players.length} jugadores · RTT de Minecraft`:'Sin jugadores conectados');
+    text('netPlayerDetail',!host.game?(host.gameListening?telemetryMessage:'Minecraft está apagado.'):players.length?`${players.length} jugadores · RTT de Minecraft`:'Sin jugadores conectados');
     text('netTcpCount',String(host.gameConnections));
     text('netAdapterName',host.adapter.name+' · '+host.adapter.type);
     text('netLocalIp',host.adapter.addresses.join(' · '));text('netGateway',host.adapter.gateway);
@@ -84,13 +87,13 @@
     text('netRetransmits',`${decimals(host.counters.tcpRetransmitted,0)} acumulados · ${host.rates?decimals(host.rates.tcpRetransmitsPerSecond,2):'—'}/s`);
     text('netMspt',finite(host.game?.mspt)?decimals(host.game.mspt,1)+' ms':'—');
     text('netTps',finite(host.game?.observedTps)?decimals(host.game.observedTps,1)+' / 20':'—');
-    renderPlayers(host.game,host.gameListening);
+    renderPlayers(host.game,host.gameListening,telemetryMessage);
   }
   async function load(){
     if(!active||busy||document.hidden)return;
     busy=true;const started=performance.now();
     try{const data=await api('/api/network');if(active)render(data,performance.now()-started);}
-    catch(e){if(active){state('Sin respuesta','bad');clearLive(e.message);}}
+    catch(e){if(active){state('Sin respuesta','bad');if(!el('netDownload').textContent.endsWith('Mbps'))clearLive(e.message);}}
     finally{busy=false;}
   }
   function setActive(value){

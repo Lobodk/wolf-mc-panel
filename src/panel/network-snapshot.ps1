@@ -1,4 +1,4 @@
-param([int]$MinecraftPort = 25565, [string]$AdapterAddress = '')
+param([int]$MinecraftPort = 25565, [string]$AdapterAddress = '', [switch]$AllGamePorts)
 $ErrorActionPreference = 'Stop'
 function Get-PingSample([string]$Address) {
     $probe = [System.Net.NetworkInformation.Ping]::new()
@@ -19,10 +19,17 @@ $nic = if ($AdapterAddress) {
 }
 $global = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
 $tcp = $global.GetTcpIPv4Statistics()
-$connections = @($global.GetActiveTcpConnections() | Where-Object { $_.LocalEndPoint.Port -eq $MinecraftPort -and $_.State -eq 'Established' }).Count
-$listening = @($global.GetActiveTcpListeners() | Where-Object Port -eq $MinecraftPort).Count -gt 0
+$activeConnections = @($global.GetActiveTcpConnections() | Where-Object State -eq 'Established' | ForEach-Object {$_.LocalEndPoint.Port})
+$activeListeners = @($global.GetActiveTcpListeners() | ForEach-Object {$_.Port})
+$connections = @($activeConnections | Where-Object { $_ -eq $MinecraftPort }).Count
+$listening = $activeListeners -contains $MinecraftPort
+$gamePorts = @{}
+if ($AllGamePorts) {
+    foreach ($port in $activeListeners) { $gamePorts[[string]$port] = 0 }
+    foreach ($port in $activeConnections) { if ($gamePorts.ContainsKey([string]$port)) { $gamePorts[[string]$port]++ } }
+}
 if (-not $nic) {
-    [pscustomobject]@{ sampledAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); available=$false; reason='No se detecta un adaptador activo con puerta de enlace IPv4.'; gameConnections=$connections; gameListening=$listening } | ConvertTo-Json -Compress
+    [pscustomobject]@{ sampledAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); available=$false; reason='No se detecta un adaptador activo con puerta de enlace IPv4.'; gameConnections=$connections; gameListening=$listening; gamePorts=$gamePorts } | ConvertTo-Json -Compress
     exit 0
 }
 $properties = $nic.GetIPProperties()
@@ -36,6 +43,7 @@ $stats = $nic.GetIPv4Statistics()
     counters=@{ receivedBytes=[double]$stats.BytesReceived; sentBytes=[double]$stats.BytesSent; receivedPackets=[double]($stats.UnicastPacketsReceived+$stats.NonUnicastPacketsReceived); sentPackets=[double]($stats.UnicastPacketsSent+$stats.NonUnicastPacketsSent); receiveErrors=[double]$stats.IncomingPacketsWithErrors; sendErrors=[double]$stats.OutgoingPacketsWithErrors; receiveDiscards=[double]$stats.IncomingPacketsDiscarded; sendDiscards=[double]$stats.OutgoingPacketsDiscarded; tcpRetransmitted=[double]$tcp.SegmentsResent }
     gameConnections=$connections
     gameListening=$listening
+    gamePorts=$gamePorts
     gatewayProbe=(Get-PingSample $gateway)
     internetProbe=(Get-PingSample '1.1.1.1')
 } | ConvertTo-Json -Depth 5 -Compress

@@ -11,6 +11,7 @@ const LOCALES = { es: 'es_es', en: 'en_us', de: 'de_de', fr: 'fr_fr', tr: 'tr_tr
 const LANG_ENTRY = /^assets\/[a-z0-9_.-]+\/lang\/(es_es|es_mx|en_us|de_de|fr_fr|tr_tr|pt_br)\.json$/;
 const OFFICIAL_HOSTS = new Set(['piston-meta.mojang.com', 'launchermeta.mojang.com', 'resources.download.minecraft.net']);
 const MAX_LANGUAGE_BYTES = 16 * 1024 * 1024;
+const vanillaLanguageRequests = new Map();
 
 function normalize(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -109,7 +110,15 @@ async function fetchOfficial(url, expectedHash = '', maxBytes = 20 * 1024 * 1024
 }
 
 /** Cache official, checksum-verified Minecraft language assets. No CurseForge API or credentials. */
-async function loadVanillaSpanish({ serverDir, panelDir=path.join(serverDir,'panel'), minecraftVersion = '26.3' }) {
+function loadVanillaSpanish({ serverDir, panelDir = path.join(serverDir,'panel'), minecraftVersion = '26.3' }) {
+  const key = path.join(panelDir, minecraftVersion);
+  if (!vanillaLanguageRequests.has(key)) {
+    vanillaLanguageRequests.set(key, readVanillaLanguages(panelDir, minecraftVersion).finally(() => vanillaLanguageRequests.delete(key)));
+  }
+  return vanillaLanguageRequests.get(key);
+}
+
+async function readVanillaLanguages(panelDir, minecraftVersion) {
   if (!/^[0-9A-Za-z_.-]{1,50}$/.test(minecraftVersion)) throw new Error('Versión de idioma inválida');
   const cache = path.join(panelDir, 'cache', 'item-languages', minecraftVersion + '.json');
   try {
@@ -129,13 +138,13 @@ async function loadVanillaSpanish({ serverDir, panelDir=path.join(serverDir,'pan
   const metadata = JSON.parse(await fetchOfficial(version.url, version.sha1));
   const index = JSON.parse(await fetchOfficial(metadata.assetIndex.url, metadata.assetIndex.sha1));
   const assets = {}, languages = {};
-  for (const locale of ['es_es', 'es_mx', 'de_de', 'fr_fr', 'tr_tr', 'pt_br']) {
+  await Promise.all(['es_es', 'es_mx', 'de_de', 'fr_fr', 'tr_tr', 'pt_br'].map(async locale => {
     const asset = index.objects?.['minecraft/lang/' + locale + '.json'];
-    if (!asset || !/^[a-f0-9]{40}$/.test(asset.hash)) continue;
+    if (!asset || !/^[a-f0-9]{40}$/.test(asset.hash)) return;
     const text = await fetchOfficial('https://resources.download.minecraft.net/' + asset.hash.slice(0, 2) + '/' + asset.hash, asset.hash, MAX_LANGUAGE_BYTES);
     assets[locale] = { hash: asset.hash, text };
     languages[locale] = readJsonText(text);
-  }
+  }));
   if (!languages.es_es) throw new Error('El índice oficial no contiene español');
   await fsp.mkdir(path.dirname(cache), { recursive: true });
   await fsp.writeFile(cache + '.tmp', JSON.stringify({ version: minecraftVersion, assets }));
@@ -196,24 +205,26 @@ function distinguishNames(items) {
   return items;
 }
 
-function createLocalizedCatalog({ serverDir, panelDir, minecraftVersion = '26.3', language = 'es', resourceLoader = require('./item-resources').createResourceLoader(readZipEntries), languageLoader = readJarLanguages, vanillaLoader = loadVanillaSpanish,
+function createLocalizedCatalog({ serverDir, panelDir, registryFile, allowRegistryFallback = true, minecraftVersion = '26.3', language = 'es', resourceLoader = require('./item-resources').createResourceLoader(readZipEntries), languageLoader = readJarLanguages, vanillaLoader = loadVanillaSpanish,
     now = Date.now, checkIntervalMs = 3000 } = {}) {
   if (!serverDir) throw new Error('serverDir requerido');
   const localPanel = panelDir || path.join(serverDir,'panel');
-  const snapshotFile = path.join(localPanel, 'telemetry', 'items.json');
+  const fallbackFile = path.join(localPanel, 'telemetry', 'items.json');
   const modsDir = path.join(serverDir, 'mods');
   const jarCache = new Map();
   let lastChecked = -Infinity, inFlight = null, currentSignature = '', registrySignature = '', vanilla = null, nextVanillaAttempt = 0;
-  let status = { available: false, generatedAt: null, pendingRestart: false, message: 'El catálogo se generará al iniciar Minecraft con el módulo actualizado.', items: [] };
+  let status = { available: false, generatedAt: null, pendingRestart: false, message: 'El catálogo se generará en el próximo arranque de Minecraft.', items: [] };
 
   async function rebuild(force) {
     if (!force && now() - lastChecked < checkIntervalMs) return;
     lastChecked = now();
-    const snapshotStat = await fsp.stat(snapshotFile).catch(() => null);
-    if (!snapshotStat) {
-      if (!status.available) status = { ...status, message: 'El catálogo se generará al iniciar Minecraft con el módulo actualizado.' };
-      return;
+    let snapshotFile = registryFile || fallbackFile;
+    let snapshotStat = await fsp.stat(snapshotFile).catch(() => null);
+    if (!snapshotStat && registryFile && allowRegistryFallback) {
+      snapshotFile = fallbackFile;
+      snapshotStat = await fsp.stat(snapshotFile).catch(() => null);
     }
+    if (!snapshotStat) return;
     if (snapshotStat.size > 32 * 1024 * 1024) throw new Error('El catálogo del servidor es demasiado grande');
     const entries = await fsp.readdir(modsDir, { withFileTypes: true }).catch(() => []);
     const jars = (await Promise.all(entries.filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.jar')).map(async entry => {
@@ -221,10 +232,10 @@ function createLocalizedCatalog({ serverDir, panelDir, minecraftVersion = '26.3'
       return { name: entry.name, file: fullPath, size: stat.size, modifiedAt: Math.floor(stat.mtimeMs) };
     }))).sort((a, b) => a.name.localeCompare(b.name));
     const jarSignature = JSON.stringify(jars.map(({ name, size, modifiedAt }) => ({ name, size, modifiedAt })));
-    const snapshotSignature = snapshotStat.size + ':' + snapshotStat.mtimeMs;
+    const snapshotSignature = snapshotFile + ':' + snapshotStat.size + ':' + snapshotStat.mtimeMs;
     if (!force && jarSignature === currentSignature && snapshotSignature === registrySignature && (vanilla || now() < nextVanillaAttempt)) return;
     const snapshot = JSON.parse(await fsp.readFile(snapshotFile, 'utf8'));
-    if (snapshot.schema !== 1 || !Array.isArray(snapshot.items) || snapshot.items.length > 100000 || !Number.isFinite(Number(snapshot.generatedAt))) throw new Error('El catálogo del servidor no es válido');
+    if (snapshot.schema !== 1 || (snapshot.minecraftVersion && snapshot.minecraftVersion !== minecraftVersion) || !Array.isArray(snapshot.items) || snapshot.items.length > 100000 || !Number.isFinite(Number(snapshot.generatedAt))) throw new Error('El catálogo del servidor no es válido');
     const warnings = [];
     if (!vanilla && now() >= nextVanillaAttempt) {
       try { vanilla = await vanillaLoader({ serverDir, panelDir:localPanel, minecraftVersion }); }
@@ -250,21 +261,24 @@ function createLocalizedCatalog({ serverDir, panelDir, minecraftVersion = '26.3'
     }
     const mods = new Map((Array.isArray(snapshot.mods) ? snapshot.mods : []).map(mod => [mod.id, mod.name || mod.id]));
     const resolved = new Map();
+    const registered = new Set(snapshot.items.map(item => item.id));
     for (const item of snapshot.items) {
       if (!ITEM_ID.test(item.id) || item.id === 'minecraft:air' || item.id.length > 200) continue;
       const key = typeof item.translationKey === 'string' ? item.translationKey : '';
       const blockKey=key.replace(/^item\./,'block.');
-      const spanish = translated(key) || translated(blockKey);
+      const localized = translated(key) || translated(blockKey);
       const english = languages.en_us[key] || languages.en_us[blockKey];
       const fallback = typeof item.fallbackName === 'string' && item.fallbackName !== key ? item.fallbackName : '';
-      let name = displayName(spanish || english || fallback || niceId(item.id)) || niceId(item.id);
+      let name = displayName(localized || english || fallback || niceId(item.id)) || niceId(item.id);
       const detail = variantLabel(item.id, key, languages, locales);
       if (detail && normalize(detail) !== normalize(name)) name += ' — ' + detail;
       const spawnEgg = /(?:_|:)spawn_egg$|_spawn_egg$/.test(item.id);
-      if (spawnEgg && /^Generar\s+/i.test(name)) name = name.replace(/^Generar\s+/i, 'Huevo generador de ');
+      const spanish = languages.es_es[key] || languages.es_es[blockKey] || languages.es_mx[key] || languages.es_mx[blockKey];
+      const stairs = item.id.endsWith('_stairs') && registered.has(item.id.replace(/_stairs$/, '_planks'))
+        ? spanish?.replace(/^(Escaleras?) de(?:l)? /i, '$1 de madera de ') : '';
       const namespace = item.id.split(':')[0], modName = mods.get(namespace) || (namespace === 'minecraft' ? 'Minecraft' : namespace);
       const data = { id: item.id, name, modName, maxStackSize: Math.max(1, Math.min(999, Number(item.maxStackSize) || 64)), translationSource: languages[LOCALES[language]][key] || languages[LOCALES[language]][blockKey] ? language : english ? 'en' : spanish ? 'es' : fallback ? 'server' : 'id' };
-      resolved.set(item.id, { ...data, _name: normalize(name), _search: normalize([name, english, fallback, item.id, modName,
+      resolved.set(item.id, { ...data, _name: normalize(name), _search: normalize([name, english, spanish, stairs, fallback, item.id, modName,
         spawnEgg ? 'huevo generador huevo de generacion spawn egg' : ''].filter(Boolean).join(' ')) });
     }
     if (resolved.has('minecraft:enchanted_book')) {
@@ -310,8 +324,10 @@ function createLocalizedCatalog({ serverDir, panelDir, minecraftVersion = '26.3'
     const count = Math.max(1, Math.min(100, Math.floor(Number(limit) || 40)));
     const start = Math.max(0, Math.min(100000, Math.floor(Number(offset) || 0)));
     await ensure();
-    const query = normalize(q), tokens = query.split(' ').filter(Boolean);
-    let matched = status.items.filter(item => tokens.every(token => {
+    const modFilters = [...q.matchAll(/(?:^|\s)@("[^"]+"|\S+)/g)].map(match=>normalize(match[1].replace(/^"|"$/g,'')));
+    const query = normalize(q.replace(/(?:^|\s)@("[^"]+"|\S+)/g, ' '));
+    const names = query.split(' ').filter(Boolean);
+    let matched = status.items.filter(item => modFilters.every(filter=>normalize(item.modName+' '+item.id.split(':')[0]).includes(filter)) && names.every(token => {
       if (item.variant && /^(?:i|ii|iii|iv|v|vi|vii|viii|ix|x|\d+)$/.test(token)) {
         const roman = ['', 'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'][item.level];
         return token === String(item.level) || token === roman;
@@ -319,7 +335,7 @@ function createLocalizedCatalog({ serverDir, panelDir, minecraftVersion = '26.3'
       return item._search.includes(token);
     }));
     if (query) matched = [...matched].sort((a, b) => {
-      const rank = item => item._name === query || (item.variant && normalize(item.name.split(' — ').slice(1).join(' — ')) === query) ? 0 : item._name.startsWith(query) ? 1 : item._name.includes(query) ? 2 : 3;
+      const rank = item => item.id === q.trim().toLowerCase() ? -1 : item._name === query || (!item.variant && normalize(item.id.split(':')[1]) === query) || (item.variant && normalize(item.name.split(' — ').slice(1).join(' — ')) === query) ? 0 : item._name.startsWith(query) ? 1 : item._name.includes(query) ? 2 : 3;
       return rank(a) - rank(b) || a.name.localeCompare(b.name, 'es', { sensitivity: 'base', numeric: true });
     });
     const items = matched.slice(start, start + count).map(({ _name, _search, ...item }) => item);

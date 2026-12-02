@@ -6,6 +6,7 @@ const {validateIcon}=require('./server-features');
 const {prepareClone,regenerateWorld}=require('./server-worlds');
 const {prepareRegistryBridge}=require('./registry-bridge');
 const {preconfiguredNetwork,currentWarnings}=require('./network-preconfiguration');
+const {prepareGameTelemetry,supportsGameTelemetry}=require('./game-telemetry');
 const validId=id=>typeof id==='string'&&(id==='main'||/^[0-9a-f-]{36}$/.test(id));
 const fail=(message,status=400)=>{const e=Error(message);e.status=status;throw e;};
 function write(file,data){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file+'.tmp',JSON.stringify(data,null,2),{mode:0o600});fs.renameSync(file+'.tmp',file);}
@@ -65,15 +66,21 @@ function createServerManager({main,factory,codeDir,catalogProvider=catalogs,prob
   const work=async()=>{
    if(travelling(id) && req.method!=='GET')fail('Hay un traslado pendiente de Minecraft.',409);
    if(worldLocks.has(id)&&req.method!=='GET')fail('Hay una operación de mundo en curso.',409);
-   if(moved(r))await nativeHosting.context().ensure();
+   if(moved(r)&&!(req.method==='GET'&&['/api/backups','/api/backups/download'].includes(url.pathname)))await nativeHosting.context().ensure();
    if(travelling(id)&&req.method!=='GET')fail('Hay un traslado pendiente de Minecraft.',409);
    return await instance(id).handleApi(req,res,url);
   };
   return req.method==='GET'?work():track(id,work);
  }
  async function launch(r,handoff=false){const fenced=()=>moved(r)||(travelling(r.id)&&!(handoff&&nativeHosting.allowsLocalHandoff()));if(fenced())fail('Esta copia no tiene el permiso de arranque.',409);if(busy.has(r.id))fail('Hay una instalación en curso.',409);if(processAlive(r))fail('Java sigue arrancando o apagando este servidor. Espera y revisa la consola.',409);if(!r.eulaAccepted)fail('Debes aceptar la EULA de Minecraft antes de iniciar.',409);const launch=JSON.parse(await fsp.readFile(path.join(r.directory,'panel/launch.json'),'utf8'));if(fenced())fail('Esta copia no tiene el permiso de arranque.',409);const output=fs.openSync(path.join(r.directory,'panel/process.log'),'a');
-  const jvmFile=path.join(r.directory,'user_jvm_args.txt');const jvmArgs=r.javaMajor<9?fs.readFileSync(jvmFile,'utf8').split(/\r?\n/).filter(line=>line.trim()&&!line.trim().startsWith('#')).flatMap(line=>line.trim().split(/\s+/)):['@'+jvmFile];
-  const child=spawn(path.join(r.javaHome,'bin/java.exe'),[...jvmArgs,'-Dterminal.jline=false','-Dterminal.ansi=false',...(launch.bridgeArg?[launch.bridgeArg]:[]),...launch.args],{cwd:r.directory,windowsHide:true,detached:true,stdio:['ignore',output,output]});fs.closeSync(output);await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.unref();write(path.join(r.directory,'panel/managed-process.json'),{pid:child.pid,startedAt:Date.now()});return child;}
+  let child;
+  try{
+   const nativeTelemetry=await prepareGameTelemetry(r,codeDir);
+   if(fenced())fail('Esta copia no tiene el permiso de arranque.',409);
+   const jvmFile=path.join(r.directory,'user_jvm_args.txt');const jvmArgs=r.javaMajor<9?fs.readFileSync(jvmFile,'utf8').split(/\r?\n/).filter(line=>line.trim()&&!line.trim().startsWith('#')).flatMap(line=>line.trim().split(/\s+/)):['@'+jvmFile];
+   child=spawn(path.join(r.javaHome,'bin/java.exe'),[...jvmArgs,'-Dterminal.jline=false','-Dterminal.ansi=false',...(!nativeTelemetry&&launch.bridgeArg?[launch.bridgeArg]:[]),...launch.args],{cwd:r.directory,windowsHide:true,detached:true,stdio:['ignore',output,output]});
+  }finally{fs.closeSync(output);}
+  await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.unref();write(path.join(r.directory,'panel/managed-process.json'),{pid:child.pid,startedAt:Date.now()});return child;}
  function updateJob(job,fields){Object.assign(job,fields,{updatedAt:Date.now()});}
  async function ensureJava(major,job){
   const primary=path.join(mainDir,'runtime');try{const rel=await fsp.readFile(path.join(primary,'release'),'utf8');if(Number(/JAVA_VERSION="(?:1\.)?(\d+)/.exec(rel)?.[1])===major)return primary;}catch{}
@@ -89,7 +96,7 @@ function createServerManager({main,factory,codeDir,catalogProvider=catalogs,prob
   let selected=null;if(r.loader!=='vanilla'){const available=await catalogProvider.loaderVersions(r.minecraftVersion,r.loader);selected=available.versions.find(v=>v.id===r.loaderVersion);if(!selected)throw Error('La versión de loader elegida no es compatible con ese Minecraft.');}
   const javaHome=await ensureJava(major,job);await fsp.mkdir(path.join(r.directory,'panel'),{recursive:true});await fsp.mkdir(path.join(r.directory,'mods'),{recursive:true});
   const serverJar=path.join(r.directory,'server.jar'),oldJar=path.join(r.directory,'panel','previous-server-'+job.id+'.jar');if(fs.existsSync(serverJar))await fsp.copyFile(serverJar,oldJar);
-  const rollbackFiles=['panel/launch.json','panel/panel-config.json','panel/registry-agent.properties','server.properties','user_jvm_args.txt','eula.txt'];
+  const rollbackFiles=['panel/launch.json','panel/panel-config.json','panel/registry-agent.properties','server.properties','user_jvm_args.txt','eula.txt','mods/lobodk-network-telemetry-wolfmc-1211.jar','config/wolfmc-panel-telemetry.properties','automodpack/server.conf'];
   const previous=new Map();for(const name of rollbackFiles){try{previous.set(name,await fsp.readFile(path.join(r.directory,name)));}catch{previous.set(name,null);}}
   try{
    updateJob(job,{phase:'Descargando Minecraft '+r.minecraftVersion,percent:30,downloadedBytes:0,totalBytes:0});const temp=serverJar+'.'+job.id+'.tmp';await catalogProvider.download(detail.downloads.server.url,temp,{sha1:detail.downloads.server.sha1,progress:(bytes,total)=>updateJob(job,{phase:'Descargando Minecraft '+r.minecraftVersion,percent:30+(total?Math.round(bytes/total*35):0),downloadedBytes:bytes,totalBytes:total})});await fsp.rename(temp,serverJar);
@@ -102,7 +109,7 @@ function createServerManager({main,factory,codeDir,catalogProvider=catalogs,prob
     if(fs.existsSync(winArgs))args=['@'+winArgs,'nogui'];else{const legacy=path.join(r.directory,'forge-'+r.loaderVersion+'.jar');if(!fs.existsSync(legacy))throw Error('Este instalador antiguo no ha producido un arranque compatible con el panel.');args=['-jar',legacy,'nogui'];}
    }
    r.javaHome=javaHome;r.javaMajor=major;
-   let bridgeArg='';try{bridgeArg=await bridgeProvider({record:r,detail,codeDir});}catch{r.catalogNote='El catálogo completo se preparará cuando haya un puente compatible con esta versión.';}
+   let bridgeArg='';if(!supportsGameTelemetry(r))try{bridgeArg=await bridgeProvider({record:r,detail,codeDir});}catch{r.catalogNote='El catálogo completo se preparará cuando haya un puente compatible con esta versión.';}
    write(path.join(r.directory,'panel/launch.json'),{args,bridgeArg});
    // Vanilla data generation does not start a world or accept an EULA. It supplies an exact base-item registry.
    if(major>=17){
@@ -118,6 +125,7 @@ function createServerManager({main,factory,codeDir,catalogProvider=catalogs,prob
    if(!updating)Object.assign(values,{'view-distance':10,'simulation-distance':10,'white-list':false,'level-seed':r.seed||''});
    for(const [key,value] of Object.entries(values))properties=prop(properties,key,value);await fsp.writeFile(path.join(r.directory,'server.properties'),properties);await fsp.writeFile(path.join(r.directory,'user_jvm_args.txt'),'-Xms512M\n-Xmx'+r.memoryMb+'M\n');await fsp.writeFile(path.join(r.directory,'eula.txt'),'eula='+String(Boolean(r.eulaAccepted))+'\n');
    // New servers have no gameplay mods. The read-only JVM bridge exports their item registry.
+   await prepareGameTelemetry(r,codeDir);
    if(instances.has(r.id)){instances.get(r.id).close();instances.delete(r.id);}
    r.status='ready';r.error='';save();const warnings=[],coverage=preconfiguredNetwork(codeDir,r,localAddresses());
    if(r.configureFirewall&&!coverage.firewall){updateJob(job,{percent:96,phase:'Configurando el firewall de Windows'});try{await applyFirewall(r);}catch(error){warnings.push(error.message);}}
@@ -139,6 +147,7 @@ function createServerManager({main,factory,codeDir,catalogProvider=catalogs,prob
   const maxPlayers=Number(data.maxPlayers||20);if(!Number.isInteger(maxPlayers)||maxPlayers<1||maxPlayers>1000)fail('Máximo de jugadores no válido.');
   if(!['peaceful','easy','normal','hard'].includes(data.difficulty||'normal'))fail('Dificultad no válida.');
   const id=crypto.randomUUID(),r={id,name,configureFirewall:data.configureFirewall===true,configureUpnp:data.configureUpnp===true,directory:path.join(baseDir,id),minecraftVersion:data.minecraftVersion,loader:data.loader,loaderVersion:data.loader==='vanilla'?'':catalogProvider.safeVersion(data.loaderVersion||''),serverPort,rconPort,externalPort,publicHost:hostName(data.publicHost||localAddresses()[0]||'127.0.0.1'),bindAddress,memoryMb,maxPlayers,difficulty:data.difficulty||'normal',seed:String(data.seed||'').slice(0,100),eulaAccepted:true,eulaAcceptedAt:new Date().toISOString(),status:'installing',createdAt:new Date().toISOString()};
+  if(supportsGameTelemetry(r))r.playerTelemetry=data.playerTelemetry!==false;
   records.push(r);save();const job=background(r,j=>install(r,j));return {server:publicRecord(r),jobId:job.id};
  }finally{creating=false;}}
  async function changePlatform(r,data){if(r.legacy)fail('El servidor original conserva su instalación actual. Utiliza su actualizador existente.',409);if(await probe(r.serverPort))fail('Apaga este servidor antes de cambiar su versión o loader.',409);if(data.confirmBackup!==true)fail('Confirma la copia previa antes de cambiar la plataforma.');if(!['vanilla','forge','neoforge','fabric'].includes(data.loader))fail('Loader no válido.');

@@ -436,7 +436,7 @@
                 <div class="tools-inline"><label for="toolsItemAmount">Cantidad<input id="toolsItemAmount" type="number" min="1" max="64" value="1" required></label><button id="toolsGiveButton" class="button primary" type="submit" disabled>Dar objeto</button></div>
                 <p class="hint">El catálogo incluye los objetos cargados por el servidor. Los mods nuevos aparecen después de reiniciarlo. Deja espacio en el inventario.</p>
               </form>
-              <form id="toolsXpForm" class="tools-form"><label for="toolsXp">Niveles de experiencia</label><div class="tools-inline"><input id="toolsXp" type="number" min="0" max="10000" value="30" required><button class="button primary" type="submit">Añadir niveles</button><button id="toolsXpSet" class="button secondary" type="button">Fijar total</button></div></form>
+              <form id="toolsXpForm" class="tools-form"><label for="toolsXp">Niveles de experiencia</label><div class="tools-inline"><input id="toolsXp" type="number" min="-10000" max="10000" value="30" aria-describedby="toolsXpHint" required><button id="toolsXpAdjust" class="button primary" type="submit">Añadir niveles</button><button id="toolsXpSet" class="button secondary" type="button">Fijar total</button></div><p id="toolsXpHint" class="hint">Escribe un número negativo para restar niveles.</p></form>
             </article>
             <div class="tools-column">
             <article class="section-card"><div class="section-title"><h3>Salud y modo de juego</h3></div>
@@ -580,6 +580,7 @@
         <div class="inline-actions"><label class="checkbox-row"><input id="wizardSnapshots" type="checkbox"> Mostrar snapshots y versiones experimentales</label><button id="wizardRefreshVersions" class="button secondary small-button" type="button">Actualizar catálogo</button></div>
         <label>Tipo de servidor<select id="wizardLoader"><option value="vanilla">Vanilla · sin mods</option><option value="neoforge">NeoForge</option><option value="forge">Forge</option><option value="fabric">Fabric</option></select></label>
         <label id="wizardLoaderVersionLabel" class="hidden">Versión del loader<select id="wizardLoaderVersion"></select></label>
+        <label id="wizardPlayerTelemetryRow" class="checkbox-row hidden"><input id="wizardPlayerTelemetry" type="checkbox" checked> Activar telemetría de latencia de jugadores</label>
         <p id="wizardCompatibility" class="hint" role="status"></p>
       </div>
       <div id="wizardStep2" class="wizard-step hidden">

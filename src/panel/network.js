@@ -4,6 +4,21 @@ const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
 const run = promisify(execFile);
 const WINDOW_MS = 10 * 60 * 1000;
+const hostSamples = new Map();
+
+async function localSample(powershell, script, serverPort) {
+  if (!hostSamples.has(script)) hostSamples.set(script, {});
+  const cache = hostSamples.get(script);
+  if (!cache.pending && (!cache.data || Date.now() - cache.data.sampledAt >= 4000)) {
+    cache.pending = run(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-AllGamePorts'],
+      {timeout: 10000, windowsHide: true, maxBuffer: 128 * 1024})
+      .then(({stdout}) => { cache.data = JSON.parse(stdout.replace(/^\uFEFF/, '').trim()); })
+      .finally(() => { cache.pending = null; });
+  }
+  if (cache.pending) await cache.pending;
+  const {gamePorts, ...sample} = cache.data;
+  return {...sample, gameConnections: gamePorts?.[serverPort] ?? 0, gameListening: Object.hasOwn(gamePorts ?? {}, serverPort)};
+}
 
 function deltaCounters(previous, next) {
   if (!previous?.available || !next?.available || previous.adapter.id !== next.adapter.id) return null;
@@ -33,7 +48,7 @@ function validateBridge(value, now=Date.now()) {
   return {sampledAt:value.sampledAt,pid:value.pid,players,mspt:Number.isFinite(value.mspt)?value.mspt:null,
     observedTps:Number.isFinite(value.observedTps)?value.observedTps:null};
 }
-function createNetworkMonitor({powershell,script,serverPort,bridgeFile,intervalMs=5000,readSample,hostLabel='PC del panel'}) {
+function createNetworkMonitor({powershell,script,serverPort,bridgeFile,readGame,background=false,intervalMs=5000,readSample,hostLabel='PC del panel'}) {
   let previous=null,baseline=null,history=[],latest=null,error='',busy=false;
   let playerHistory=new Map(),bridgePid=null;
   const startedAt=Date.now();
@@ -41,16 +56,12 @@ function createNetworkMonitor({powershell,script,serverPort,bridgeFile,intervalM
     if(busy)return;
     busy=true;
     try {
-      let raw;
-      if(readSample)raw=await readSample();
-      else {
-        const {stdout}=await run(powershell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-MinecraftPort',String(serverPort)],{timeout:10000,windowsHide:true,maxBuffer:65536});
-        raw=JSON.parse(stdout.replace(/^\uFEFF/,'').trim());
-      }
+      const raw=readSample?await readSample():await localSample(powershell,script,serverPort);
       if(!raw||!Number.isFinite(raw.sampledAt))throw Error('El equipo no devolvió datos de red.');
+      if(previous?.sampledAt===raw.sampledAt)return;
       const rates=deltaCounters(previous,raw);
       if(raw.available&&(!baseline||baseline.adapter.id!==raw.adapter.id||raw.counters.receivedBytes<baseline.counters.receivedBytes||raw.counters.sentBytes<baseline.counters.sentBytes))baseline=raw;
-      const game=raw.gameListening?await fs.readFile(bridgeFile,'utf8').then(s=>validateBridge(JSON.parse(s))).catch(()=>null):null;
+      const game=raw.gameListening?(readGame?await readGame():await fs.readFile(bridgeFile,'utf8').then(s=>validateBridge(JSON.parse(s))).catch(()=>null)):null;
       if(!game||bridgePid!==game.pid){playerHistory.clear();bridgePid=game?.pid??null;}
       if(game){
         const names=new Set(game.players.map(p=>p.name));
@@ -73,9 +84,16 @@ function createNetworkMonitor({powershell,script,serverPort,bridgeFile,intervalM
     finally{busy=false;}
   }
   let samplePromise=null,stopped=false;
-  return {async snapshot(){if(!stopped&&(!latest||Date.now()-latest.sampledAt>=intervalMs)&&!samplePromise)samplePromise=sample().finally(()=>{samplePromise=null;});if(samplePromise)await samplePromise;return {startedAt,intervalMs,windowMs:WINDOW_MS,sampledAt:latest?.sampledAt??null,
+  function refresh(){
+    if(!stopped&&!samplePromise)samplePromise=sample().finally(()=>{samplePromise=null;});
+    return samplePromise;
+  }
+  const timer=background?setInterval(refresh,intervalMs):null;
+  timer?.unref();
+  if(background)refresh();
+  return {async snapshot(){if(!latest||!background&&Date.now()-latest.sampledAt>=intervalMs)await refresh();return {startedAt,intervalMs,windowMs:WINDOW_MS,sampledAt:latest?.sampledAt??null,
     stale:Boolean(error)||!latest||Date.now()-latest.sampledAt>20000,error,host:latest,hostLabel,
     probes:{gateway:probeSummary(history,'gatewayProbe'),internet:probeSummary(history,'internetProbe')},
-    history:history.map(({gatewayProbe,internetProbe,...s})=>s)};},stop(){stopped=true;}};
+    history:history.map(({gatewayProbe,internetProbe,...s})=>s)};},stop(){stopped=true;clearInterval(timer);}};
 }
 module.exports={createNetworkMonitor,deltaCounters,probeSummary,validateBridge};

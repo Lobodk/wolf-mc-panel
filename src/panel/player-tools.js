@@ -15,7 +15,8 @@ const ACTIONS=new Set(['give','xp-add','xp-set','heal','feed','kill','gamemode',
 function actionCommand(data,name,death,itemArgument){
  switch(data.action){
   case 'give':{if(typeof data.item!=='string'||!/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(data.item)||data.item.length>160)fail('Usa un identificador como minecraft:creeper_spawn_egg.');return `give ${name} ${itemArgument||data.item} ${integer(data.amount,1,64,'Cantidad')}`;}
-  case 'xp-add':case 'xp-set':return `experience ${data.action==='xp-add'?'add':'set'} ${name} ${integer(data.amount,0,10000,'Niveles')} levels`;
+  case 'xp-add': return `experience add ${name} ${integer(data.amount,-10000,10000,'Niveles')} levels`;
+  case 'xp-set': return `experience set ${name} ${integer(data.amount,0,10000,'Niveles')} levels`;
   case 'heal':return `effect give ${name} minecraft:instant_health 1 10 true`;
   case 'feed':return `effect give ${name} minecraft:saturation 1 5 true`;
   case 'kill':if(data.confirmTarget!==name)fail('Confirma el nombre antes de matar al jugador.');return `kill ${name}`;

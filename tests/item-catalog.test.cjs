@@ -38,7 +38,7 @@ test('Spanish names, accent-insensitive terms, spawn-egg aliases and IDs search 
   const catalog = make();
   const eggs = await catalog.search({ q: 'huevo' });
   assert.equal(eggs.available, true); assert.equal(eggs.total, 2); assert.equal(eggs.pendingRestart, false);
-  assert.equal(eggs.items.find(item => item.id === 'minecraft:creeper_spawn_egg').name, 'Huevo generador de creeper');
+  assert.equal(eggs.items.find(item => item.id === 'minecraft:creeper_spawn_egg').name, 'Generar creeper');
   assert.equal((await catalog.search({ q: 'HÚEVO ALDEÁNO' })).items[0].id, 'minecraft:villager_spawn_egg');
   assert.equal((await catalog.search({ q: 'minecraft:diamond' })).items[0].name, 'Diamante');
   assert.equal((await catalog.search({ q: 'example furniture silla' })).items[0].name, 'Silla de roble');

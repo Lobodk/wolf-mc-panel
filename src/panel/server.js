@@ -2,7 +2,8 @@
 
 const crypto = require('node:crypto');
 const { createCurseForgeClient, httpFailure, networkFailure } = require('./curseforge-client');
-const { createNetworkMonitor } = require('./network');
+const { createNetworkMonitor, validateBridge } = require('./network');
+const { supportsGameTelemetry, gameTelemetryDirectory, gameTelemetryEnabled } = require('./game-telemetry');
 const { createPlayerTools } = require('./player-tools');
 const { createItemCatalog } = require('./item-catalog');
 const { createAutoModpackStatus } = require('./automodpack-status');
@@ -60,6 +61,7 @@ const BACKUP_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const JAR_EXE = path.join(RUNTIME_DIR, 'bin', 'jar.exe');
 let managedServerProcess = null;
 let performanceCache = null;
+let performancePending = null;
 let cpuSample = null;
 let backupQueue = Promise.resolve();
 let backupRunning = null;
@@ -103,11 +105,14 @@ function readOrCreateConfig() {
 
 const config = readOrCreateConfig();
 const gameOnline = () => options.remote?.isOnline() ?? tcpOpen(options.record?.bindAddress || '127.0.0.1', config.serverPort);
+const telemetrySupported = supportsGameTelemetry(options.record);
+const networkBridge = telemetrySupported ? path.join(gameTelemetryDirectory(SERVER_DIR),'network.json') : path.join(PANEL_DIR,'telemetry','network.json');
 const networkMonitor = createNetworkMonitor({
   powershell: POWERSHELL_EXE,
   script: path.join(CODE_DIR, 'network-snapshot.ps1'),
   serverPort: config.serverPort,
-  bridgeFile: path.join(PANEL_DIR, 'telemetry', 'network.json'),
+  readGame: () => fsp.readFile(networkBridge,'utf8').then(text=>validateBridge(JSON.parse(text))).catch(()=>null),
+  background: !options.controlOnly,
   hostLabel: options.remote ? 'PC de destino' : 'PC del panel',
   readSample: options.remote ? async () => (await options.remote.metrics()).network : undefined,
 });
@@ -783,6 +788,10 @@ async function resolveBackupArchive(name) {
   }
   if (!stat.isFile() || stat.isSymbolicLink()) {
     throw restoreRequestError('La copia seleccionada no es un archivo normal.');
+  }
+  const [backupRoot, realArchive] = await Promise.all([fsp.realpath(BACKUP_DIR), fsp.realpath(archivePath)]);
+  if (path.relative(backupRoot, realArchive).toLowerCase() !== relative.toLowerCase()) {
+    throw restoreRequestError('La copia debe estar en su carpeta original.');
   }
   return archivePath;
 }
@@ -1865,9 +1874,14 @@ function parseJstatHeap(stdout) {
   };
 }
 
-async function getPerformanceSnapshot() {
+function getPerformanceSnapshot() {
+  if (performanceCache && Date.now() - performanceCache.at < 4500) return performanceCache.data;
+  if (!performancePending) performancePending = samplePerformance().finally(() => { performancePending = null; });
+  return performancePending;
+}
+
+async function samplePerformance() {
   const now = Date.now();
-  if (performanceCache && now - performanceCache.at < 1500) return performanceCache.data;
 
   const jvmArgs = await fsp.readFile(JVM_ARGS_FILE, 'utf8').catch(() => '');
   const properties = await fsp.readFile(PROPERTIES_FILE, 'utf8').catch(() => '');
@@ -2100,7 +2114,11 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === 'GET' && pathname === '/api/network') {
-    return sendJson(res, 200, await networkMonitor.snapshot());
+    const data = await networkMonitor.snapshot();
+    const playerTelemetry = data.host?.game ? 'available' : telemetrySupported
+      ? await gameTelemetryEnabled(options.record, SERVER_DIR).then(enabled=>enabled?'waiting':'disabled').catch(()=>'waiting')
+      : 'unavailable';
+    return sendJson(res, 200, {...data,playerTelemetry});
   }
 
   if (req.method === 'GET' && pathname === '/api/performance') {
@@ -2127,6 +2145,28 @@ async function handleApi(req, res, url) {
 
   if (req.method === 'GET' && pathname === '/api/backups') {
     return sendJson(res, 200, { ...backupStatus(), backups: await listBackups() });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/backups/download') {
+    let file;
+    try {
+      const archive = await resolveBackupArchive(url.searchParams.get('name'));
+      file = await fsp.open(archive, 'r');
+      const stat = await file.stat();
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Length': stat.size,
+        'Content-Disposition': `attachment; filename="${path.basename(archive)}"`,
+        'Cache-Control': 'private, no-store',
+      });
+      await pipeline(file.createReadStream(), res);
+    } catch (error) {
+      if (!res.headersSent) return sendJson(res, error.statusCode || (error.code === 'ENOENT' ? 404 : 500), { error: error.statusCode ? error.message : 'No se pudo abrir la copia de seguridad.' });
+      if (!res.destroyed) res.destroy();
+    } finally {
+      await file?.close().catch(() => {});
+    }
+    return;
   }
 
   if (req.method === 'POST' && pathname === '/api/backups/restore') {
@@ -2522,7 +2562,9 @@ if (maintenanceLock || backupRunning || backupQueued || options.externalBusy?.()
 
 const staticFile = (res, pathname, req) => serveStaticFile(res, pathname, req, sendJson);
 
-const itemCatalog = createItemCatalog({ serverDir: SERVER_DIR, panelDir:PANEL_DIR, minecraftVersion: CURSEFORGE_MC_VERSION });
+const itemCatalog = createItemCatalog({ serverDir: SERVER_DIR, panelDir:PANEL_DIR, minecraftVersion: CURSEFORGE_MC_VERSION,
+  registryFile: telemetrySupported ? path.join(gameTelemetryDirectory(SERVER_DIR),'items.json') : undefined,
+  allowRegistryFallback: !options.remote });
 const playerTools = createPlayerTools({
   serverDir: SERVER_DIR, panelDir:PANEL_DIR,
   rcon: rconCommand,
@@ -2537,6 +2579,15 @@ const playerTools = createPlayerTools({
 
 const serverFeatures = createServerFeatures({serverDir: SERVER_DIR, panelDir:PANEL_DIR, rcon:rconCommand, restart:restartManagedServer, online:gameOnline, isBusy:()=>Boolean(maintenanceLock || backupRunning || backupQueued || options.externalBusy?.()), autoModpack:autoModpackStatus});
 
+async function refreshPerformance() {
+  try {
+    if (options.remote || performanceCache?.data.running || await gameOnline()) await getPerformanceSnapshot();
+  } catch { /* The next sample can recover a temporarily unavailable process. */ }
+}
+const performanceSampler = options.controlOnly ? null : setInterval(refreshPerformance, 5000);
+performanceSampler?.unref();
+if (performanceSampler) refreshPerformance();
+
 async function startIfStopped(handoff=false) {
   if(maintenanceLock||(options.externalBusy?.()&&!(handoff&&options.allowsHandoff?.())))throw new Error('Hay una operación activa.');
   maintenanceLock='server-start';
@@ -2550,7 +2601,7 @@ async function startIfStopped(handoff=false) {
 return { config, handleApi, staticFile, sendJson, readJson, isLanAddress, constantTimeTokenMatch, startIfStopped,
   hostingCommand:rconCommand,applyHostingMods:()=>modStaging.apply(),
   isBusy: () => Boolean(maintenanceLock || backupRunning || backupQueued || serverFeatures.isBusy()), backup: () => enqueueBackup('platform'),
-  close: () => { networkMonitor.stop(); playerTools.close(); serverFeatures.close(); clearInterval(backupScheduler); } };
+  close: () => { networkMonitor.stop(); playerTools.close(); serverFeatures.close(); clearInterval(backupScheduler); clearInterval(performanceSampler); } };
 }
 
 module.exports = { createPanelInstance };

@@ -21,7 +21,7 @@ async function start({dataDir=defaultDataDir(),port=Number(process.env.WOLF_PANE
  const createPanelInstance=legacy?.createPanelInstance||require('./panel/server').createPanelInstance;
  const createServerManager=legacy?.createServerManager||require('./panel/server-manager').createServerManager;
  const validateIcon=legacy?.validateIcon||require('./panel/server-features').validateIcon;
- const main=legacy?createPanelInstance():createPanelInstance({serverDir:control,appDataDir:dataDir});
+ const main=legacy?createPanelInstance():createPanelInstance({serverDir:control,appDataDir:dataDir,controlOnly:true});
  const migration=process.platform==='win32'&&!legacy?createMigration(dataDir):null;
  const manager=legacy?createServerManager({main,factory:createPanelInstance,codeDir:legacy.codeDir}):createServerManager({main,factory:createPanelInstance,codeDir:path.join(__dirname,'panel'),dataDir,includeLegacy:false,nativeHosting:migration});
  migration?.attach(manager);
@@ -84,7 +84,8 @@ async function start({dataDir=defaultDataDir(),port=Number(process.env.WOLF_PANE
      req.verifiedWorldReset={token:check.token,name:check.name};
     }
     if(await manager.handle(req,res,url))return;
-    const id=req.headers['x-server-id']||(legacy?'main':'');if(typeof id!=='string'||!id||id==='main'&&!legacy)return send(res,400,{error:'Selecciona un servidor creado en esta instalación.'});
+    const downloadServer=req.method==='GET'&&url.pathname==='/api/backups/download'?url.searchParams.get('server'):null;
+    const id=req.headers['x-server-id']||downloadServer||(legacy?'main':'');if(typeof id!=='string'||!id||id==='main'&&!legacy)return send(res,400,{error:'Selecciona un servidor creado en esta instalación.'});
     return id!=='main'?await manager.route(id,req,res,url):await manager.instance(id).handleApi(req,res,url);
    }
    if(req.method==='GET')return main.staticFile(res,url.pathname,req);

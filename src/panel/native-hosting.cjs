@@ -11,6 +11,7 @@ const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { gzipSync } = require('node:zlib');
 const { syncTree } = require('./native-host-transfer.cjs');
+const { prepareGameTelemetry } = require('./game-telemetry');
 
 const run = promisify(execFile);
 const account = 'wolfmc_host';
@@ -509,6 +510,8 @@ function createNativeHosting(dataDir,profile,{runCommand=run,spawnProcess=spawn}
     const result = await remote('status');
     taskAvailable(result);
     if (result.running) { await ensureTunnel(peer(),true); return result; }
+    await ensureSmb(peer());
+    await prepareGameTelemetry(record, __dirname, peer().unc);
     if (!result.armed) await remote('arm');
     await ensureTunnel(peer(),true);
     await remote('start');

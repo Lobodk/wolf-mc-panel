@@ -71,7 +71,7 @@ function showToast(message, isError = false) {
 
 const pendingApiReads = new Map();
 function api(url, options = {}) {
-  if (options.method && options.method.toUpperCase() !== 'GET') return performApiRequest(url, options);
+  if (options.signal || (options.method && options.method.toUpperCase() !== 'GET')) return performApiRequest(url, options);
   const key = selectedServerId + '|' + token + '|' + url;
   if (pendingApiReads.has(key)) return pendingApiReads.get(key);
   const pending = performApiRequest(url, options); pendingApiReads.set(key, pending);
@@ -711,7 +711,15 @@ async function loadBackups() {
       restoreButton.textContent = 'Restaurar';
       restoreButton.setAttribute('aria-label', 'Restaurar copia ' + backup.name);
       restoreButton.addEventListener('click', () => restoreBackup(backup, restoreButton));
-      item.append(name, detail, restoreButton);
+      const download = document.createElement('a');
+      download.className = 'button secondary small-button';
+      download.textContent = 'Descargar';
+      download.href = '/api/backups/download?' + new URLSearchParams({ server: selectedServerId, name: backup.name });
+      download.download = backup.name.split(/[\\/]/).at(-1);
+      const actions = document.createElement('div');
+      actions.className = 'backup-actions';
+      actions.append(restoreButton, download);
+      item.append(name, detail, actions);
       list.append(item);
     }
   } catch (error) {

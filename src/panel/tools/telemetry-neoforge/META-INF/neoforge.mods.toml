@@ -1,0 +1,22 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="AGPL-3.0-only"
+
+[[mods]]
+modId="wolfmc_panel_telemetry"
+version="1.0.0"
+displayName="Wolf MC Panel Telemetry"
+displayTest="IGNORE_SERVER_VERSION"
+description="Dedicated server module that exports the item registry and optional player latency to Wolf MC Panel."
+
+[[dependencies.wolfmc_panel_telemetry]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+side="SERVER"
+
+[[dependencies.wolfmc_panel_telemetry]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,21.2)"
+side="SERVER"

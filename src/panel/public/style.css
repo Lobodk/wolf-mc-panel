@@ -336,6 +336,8 @@ input[type="range"] { display: block; width: 100%; margin: 10px 0 0; accent-colo
 .backup-list li { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 11px; border: 1px solid #273242; border-radius: 8px; background: rgba(9, 13, 18, .5); }
 .backup-list strong { color: #d4dfeb; font: 10px/1.5 var(--mono); overflow-wrap: anywhere; }
 .backup-list span { color: #78889b; font-size: 11px; }
+.backup-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
+.backup-actions .button { flex: 1 1 8rem; text-align: center; text-decoration: none; }
 .neo-forge-actions, .curseforge-key-form, .curseforge-search-form { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .neo-forge-actions { margin-top: 13px; }
 .neo-forge-actions select, .curseforge-version-picker select {
