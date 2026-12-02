@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3 — 2026-12-02
+
+- Download backup ZIPs from the Backups page.
+- Keep performance and network readings warm between visits. NeoForge 1.21.1 can report connected-player latency.
+- Enter a negative experience adjustment to remove player levels.
+- Install the NeoForge 1.21.1 item catalog module automatically. Search registered items by their game names, mod names or IDs.
+
 ## 1.1.2 — 2026-11-28
 
 - Rename servers from their cards and see the current server name in Overview.
